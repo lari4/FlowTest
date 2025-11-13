@@ -580,3 +580,296 @@ Embeddings similarity scores:
 - deleteOrder: 0.15 ✗ (not relevant)
 ```
 
+
+---
+
+## Gemini-специфичный пайплайн
+
+Этот пайплайн использует Google Gemini 1.5 Pro с кастомным XML-форматом для function calling.
+
+### Схема Gemini пайплайна
+
+```
+┌─────────────────────────────────────────────────────────────────────┐
+│ Input: filtered_functions[], user_instruction, apiKey               │
+│ File: packages/flowtest-electron/src/ai/models/gemini.js            │
+└────────────────┬────────────────────────────────────────────────────┘
+                 │
+                 ↓
+┌─────────────────────────────────────────────────────────────────────┐
+│ Step 1: Build System Prompt with Function List                      │
+│                                                                      │
+│ fnStr = functions.map(f => JSON.stringify(f)).join('\n')            │
+│                                                                      │
+│ systemPrompt = `                                                    │
+│   You are a helpful assistant with access to the following          │
+│   functions:                                                        │
+│                                                                      │
+│   {"type":"function","function":{"name":"addPet",...}}              │
+│   {"type":"function","function":{"name":"getPetById",...}}          │
+│   ...                                                               │
+│                                                                      │
+│   To use these functions respond with, only output function names,  │
+│   ignore arguments needed by those functions:                       │
+│                                                                      │
+│   <multiplefunctions>                                               │
+│       <functioncall> {"name": "function_name"} </functioncall>      │
+│       <functioncall> {"name": "function_name"} </functioncall>      │
+│       ...                                                           │
+│   </multiplefunctions>                                              │
+│                                                                      │
+│   Edge cases you must handle:                                       │
+│   - If there are multiple functions that can fullfill user request, │
+│     list them all.                                                  │
+│   - If there are no functions that match the user request, you will │
+│     respond politely that you cannot help.                          │
+│   - If the user has not provided all information to execute the     │
+│     function call, choose the best possible set of values.          │
+│   - If asked something that cannot be determined with the user's    │
+│     request details, respond that it is not possible to fulfill     │
+│     the request and explain why.                                    │
+│ `                                                                   │
+└────────────────┬────────────────────────────────────────────────────┘
+                 │
+                 ↓
+┌─────────────────────────────────────────────────────────────────────┐
+│ Step 2: Initialize Gemini Model                                     │
+│                                                                      │
+│ Model: gemini-1.5-pro-latest                                        │
+│ System Instruction: systemPrompt (built in Step 1)                  │
+│                                                                      │
+│ const model = genAI.getGenerativeModel({                            │
+│   model: 'gemini-1.5-pro-latest',                                   │
+│   systemInstruction: {                                              │
+│     role: 'system',                                                 │
+│     parts: [{ text: systemPrompt }]                                 │
+│   }                                                                 │
+│ })                                                                  │
+└────────────────┬────────────────────────────────────────────────────┘
+                 │
+                 ↓
+┌─────────────────────────────────────────────────────────────────────┐
+│ Step 3: Send User Instruction to Gemini                             │
+│                                                                      │
+│ Request:                                                            │
+│ {                                                                   │
+│   contents: [                                                       │
+│     {                                                               │
+│       role: 'user',                                                 │
+│       parts: [                                                      │
+│         {                                                           │
+│           text: "Add a new pet to the store. Then get the created   │
+│                  pet. Then get pet with status as available."       │
+│         }                                                           │
+│       ]                                                             │
+│     }                                                               │
+│   ]                                                                 │
+│ }                                                                   │
+│                                                                      │
+│ API Call: model.generateContent(request)                            │
+└────────────────┬────────────────────────────────────────────────────┘
+                 │
+                 ↓
+┌─────────────────────────────────────────────────────────────────────┐
+│ Step 4: Receive Response from Gemini                                │
+│                                                                      │
+│ Response format:                                                    │
+│ {                                                                   │
+│   response: {                                                       │
+│     candidates: [{                                                  │
+│       content: {                                                    │
+│         parts: [{                                                   │
+│           text: `                                                   │
+│             <multiplefunctions>                                     │
+│               <functioncall>                                        │
+│                 {"name": "addPet"}                                  │
+│               </functioncall>                                       │
+│               <functioncall>                                        │
+│                 {"name": "getPetById"}                              │
+│               </functioncall>                                       │
+│               <functioncall>                                        │
+│                 {"name": "findPetsByStatus"}                        │
+│               </functioncall>                                       │
+│             </multiplefunctions>                                    │
+│           `                                                         │
+│         }]                                                          │
+│       }                                                             │
+│     }]                                                              │
+│   }                                                                 │
+│ }                                                                   │
+└────────────────┬────────────────────────────────────────────────────┘
+                 │
+                 ↓
+┌─────────────────────────────────────────────────────────────────────┐
+│ Step 5: Extract content from response                               │
+│                                                                      │
+│ const content =                                                     │
+│   completion.response.candidates[0].content.parts[0].text.trim()    │
+│                                                                      │
+│ content = `                                                         │
+│   <multiplefunctions>                                               │
+│     <functioncall>{"name": "addPet"}</functioncall>                 │
+│     <functioncall>{"name": "getPetById"}</functioncall>             │
+│     <functioncall>{"name": "findPetsByStatus"}</functioncall>       │
+│   </multiplefunctions>                                              │
+│ `                                                                   │
+└────────────────┬────────────────────────────────────────────────────┘
+                 │
+                 ↓
+┌─────────────────────────────────────────────────────────────────────┐
+│ Step 6: Parse XML to extract function calls                         │
+│         (extractFunctionCalls method)                                │
+│                                                                      │
+│ Parsing logic:                                                      │
+│                                                                      │
+│ 1. Check for <multiplefunctions> tags                               │
+│    Pattern: /<multiplefunctions>(.*?)<\/multiplefunctions>/s        │
+│                                                                      │
+│    If found:                                                        │
+│      Extract all <functioncall> tags inside                         │
+│      Pattern: /<functioncall>(.*?)<\/functioncall>/gs               │
+│                                                                      │
+│ 2. If no <multiplefunctions>, check for single <functioncall>       │
+│    Pattern: /<functioncall>(.*?)<\/functioncall>/s                  │
+│                                                                      │
+│ 3. For each match:                                                  │
+│    - Extract JSON string inside tags                                │
+│    - Remove escape characters (\)                                   │
+│    - Parse JSON: JSON.parse(fnText)                                 │
+│    - Add to functions array                                         │
+│                                                                      │
+│ 4. Handle errors:                                                   │
+│    - Invalid JSON → skip (ignore)                                   │
+│    - No matches → return null                                       │
+└────────────────┬────────────────────────────────────────────────────┘
+                 │
+                 ↓
+┌─────────────────────────────────────────────────────────────────────┐
+│ Step 7: Return extracted functions                                  │
+│                                                                      │
+│ Result:                                                             │
+│ [                                                                   │
+│   {name: "addPet"},                                                 │
+│   {name: "getPetById"},                                             │
+│   {name: "findPetsByStatus"}                                        │
+│ ]                                                                   │
+└─────────────────────────────────────────────────────────────────────┘
+```
+
+### Ключевые отличия от OpenAI:
+
+1. **Одиночный вызов вместо итераций:**
+   ```
+   OpenAI: User → AI → Call 1 → AI → Call 2 → AI → Call 3 → Done
+   Gemini: User → AI → [Call 1, Call 2, Call 3] → Done
+   ```
+   
+   Gemini возвращает все функции сразу в одном ответе.
+
+2. **XML-формат вместо нативного function calling:**
+   ```xml
+   <!-- Gemini Output -->
+   <multiplefunctions>
+     <functioncall>{"name": "addPet"}</functioncall>
+     <functioncall>{"name": "getPetById"}</functioncall>
+   </multiplefunctions>
+   
+   <!-- vs OpenAI native format -->
+   {
+     tool_calls: [
+       {id: "...", function: {name: "addPet", arguments: "..."}},
+       {id: "...", function: {name: "getPetById", arguments: "..."}}
+     ]
+   }
+   ```
+
+3. **Нет аргументов функций:**
+   - Gemini возвращает только имена функций: `{name: "addPet"}`
+   - OpenAI возвращает имена + аргументы: `{name: "addPet", arguments: "{...}"}`
+   
+   Это упрощает обработку, но теряется информация о параметрах.
+
+4. **Явные инструкции в промте:**
+   Gemini требует детальных инструкций о формате ответа в системном промте,
+   включая примеры XML-структуры.
+
+5. **Обработка edge cases:**
+   Системный промт содержит явные инструкции для различных ситуаций:
+   - Множественные подходящие функции
+   - Нет подходящих функций
+   - Неполная информация
+   - Невозможность выполнения
+
+### Парсинг XML ответа:
+
+```javascript
+// Пример входящего текста
+const content = `
+Some text before...
+
+<multiplefunctions>
+  <functioncall>{"name": "addPet"}</functioncall>
+  <functioncall>{"name": "getPetById"}</functioncall>
+</multiplefunctions>
+
+Some text after...
+`;
+
+// Шаг 1: Найти <multiplefunctions>
+const mfnPattern = /<multiplefunctions>(.*?)<\/multiplefunctions>/s;
+const mfnMatch = content.match(mfnPattern);
+// mfnMatch[1] = '\n  <functioncall>{"name": "addPet"}</functioncall>\n  ...'
+
+// Шаг 2: Найти все <functioncall> внутри
+const fnMatches = [...multiplefn.matchAll(/<functioncall>(.*?)<\/functioncall>/gs)];
+// fnMatches = [
+//   ['<functioncall>{"name": "addPet"}</functioncall>', '{"name": "addPet"}'],
+//   ['<functioncall>{"name": "getPetById"}</functioncall>', '{"name": "getPetById"}']
+// ]
+
+// Шаг 3: Парсинг каждого JSON
+for (let fnMatch of fnMatches) {
+  const fnText = fnMatch[1].replace(/\\/g, ''); // Удалить escape символы
+  const functionObj = JSON.parse(fnText);       // {"name": "addPet"}
+  functions.push(functionObj);
+}
+
+// Результат
+functions = [
+  {name: "addPet"},
+  {name: "getPetById"}
+]
+```
+
+### Embedding-based Function Filtering (Gemini):
+
+```
+All Functions (100+)
+     ↓
+GoogleGenerativeAIEmbeddings
+  - Model: text-embedding-004
+  - Dimensions: 768
+  - TaskType: RETRIEVAL_DOCUMENT
+     ↓
+MemoryVectorStore
+     ↓
+similaritySearch(user_instruction, k=10)
+     ↓
+Top 10 Relevant Functions
+     ↓
+Send to Gemini API
+```
+
+### Преимущества Gemini подхода:
+
+1. **Простота:** Один вызов API вместо множественных итераций
+2. **Скорость:** Быстрее получение всех функций сразу
+3. **Предсказуемость:** Нет риска бесконечных циклов
+
+### Недостатки:
+
+1. **Нет контекста между вызовами:** AI не видит результаты предыдущих функций
+2. **Требуется парсинг:** Необходимо парсить XML вместо готового JSON
+3. **Нет аргументов:** Теряется информация о параметрах функций
+4. **Зависимость от формата:** AI должен строго следовать XML-формату
+
