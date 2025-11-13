@@ -298,3 +298,285 @@ FlowTest использует AI для автоматической генер�
 7. **React Flow Nodes (визуализация)** → 
    Визуальные элементы на canvas с позициями и связями
 
+
+---
+
+## OpenAI-специфичный пайплайн
+
+Этот пайплайн использует нативный OpenAI function calling API с моделью GPT-4.
+
+### Схема OpenAI пайплайна
+
+```
+┌─────────────────────────────────────────────────────────────────────┐
+│ Input: filtered_functions[], user_instruction, apiKey               │
+│ File: packages/flowtest-electron/src/ai/models/openai.js            │
+└────────────────┬────────────────────────────────────────────────────┘
+                 │
+                 ↓
+┌─────────────────────────────────────────────────────────────────────┐
+│ Step 1: Initialize messages array                                   │
+│                                                                      │
+│ messages = [                                                        │
+│   {                                                                 │
+│     role: "system",                                                 │
+│     content: "You are a helpful assistant. \                        │
+│               Respond to the following prompt by using function_call│
+│               and then summarize actions. \                         │
+│               If a user request is ambiguous, choose the best       │
+│               response possible."                                   │
+│   },                                                                │
+│   {                                                                 │
+│     role: "user",                                                   │
+│     content: "Add a new pet to the store. Then get the created pet."│
+│   }                                                                 │
+│ ]                                                                   │
+└────────────────┬────────────────────────────────────────────────────┘
+                 │
+                 ↓
+┌─────────────────────────────────────────────────────────────────────┐
+│ Step 2: Call OpenAI Chat Completions API                            │
+│                                                                      │
+│ Model: gpt-4                                                        │
+│ Temperature: 0 (deterministic)                                      │
+│ Tools: filtered_functions (в OpenAI function format)                │
+│ Tool_choice: "auto" (model decides when to call functions)          │
+│                                                                      │
+│ API Call:                                                           │
+│ openai.chat.completions.create({                                    │
+│   model: 'gpt-4',                                                   │
+│   tools: functions,                                                 │
+│   tool_choice: 'auto',                                              │
+│   temperature: 0,                                                   │
+│   messages: messages                                                │
+│ })                                                                  │
+└────────────────┬────────────────────────────────────────────────────┘
+                 │
+                 ↓
+┌─────────────────────────────────────────────────────────────────────┐
+│ Step 3: Receive response from OpenAI                                │
+│                                                                      │
+│ Response format:                                                    │
+│ {                                                                   │
+│   choices: [{                                                       │
+│     message: {                                                      │
+│       role: "assistant",                                            │
+│       content: null,                                                │
+│       tool_calls: [                                                 │
+│         {                                                           │
+│           id: "call_xyz123",                                        │
+│           type: "function",                                         │
+│           function: {                                               │
+│             name: "addPet",                                         │
+│             arguments: "{\"name\":\"Fluffy\",...}"                  │
+│           }                                                         │
+│         }                                                           │
+│       ]                                                             │
+│     }                                                               │
+│   }]                                                                │
+│ }                                                                   │
+└────────────────┬────────────────────────────────────────────────────┘
+                 │
+                 ↓
+┌─────────────────────────────────────────────────────────────────────┐
+│ Step 4: Check if response contains tool_calls                       │
+└────────────────┬────────────────────────────────────────────────────┘
+                 │
+         ┌───────┴────────┐
+         │                │
+         ↓ YES            ↓ NO
+┌─────────────────┐  ┌──────────────────────┐
+│ Has tool_calls  │  │ No more tool_calls   │
+└────────┬────────┘  │ (message.content)    │
+         │           │                      │
+         │           │ → END (return result)│
+         │           └──────────────────────┘
+         ↓
+┌─────────────────────────────────────────────────────────────────────┐
+│ Step 5: Process each tool_call                                      │
+│                                                                      │
+│ For each tool_call in message.tool_calls:                           │
+│   1. Extract function name and arguments                            │
+│   2. Log function call details                                      │
+│   3. Add function to result array                                   │
+│   4. Increment num_calls counter                                    │
+│   5. Simulate function execution                                    │
+└────────────────┬────────────────────────────────────────────────────┘
+                 │
+                 ↓
+┌─────────────────────────────────────────────────────────────────────┐
+│ Step 6: Update conversation history                                 │
+│                                                                      │
+│ 1. Add assistant's message with tool_calls to messages array        │
+│ messages.push(message)                                              │
+│                                                                      │
+│ 2. Add simulated function result for each tool_call                 │
+│ messages.push({                                                     │
+│   role: "tool",                                                     │
+│   content: "success",  // Simulated success response                │
+│   tool_call_id: tool_call.id                                        │
+│ })                                                                  │
+│                                                                      │
+│ Updated messages:                                                   │
+│ [                                                                   │
+│   {role: "system", content: "..."},                                 │
+│   {role: "user", content: "Add a pet..."},                          │
+│   {role: "assistant", tool_calls: [...]},  ← new                    │
+│   {role: "tool", content: "success", ...}, ← new                    │
+│ ]                                                                   │
+└────────────────┬────────────────────────────────────────────────────┘
+                 │
+                 ↓
+┌─────────────────────────────────────────────────────────────────────┐
+│ Step 7: Check loop conditions                                       │
+│                                                                      │
+│ num_calls < MAX_CALLS (10)?                                         │
+└────────────────┬────────────────────────────────────────────────────┘
+                 │
+         ┌───────┴────────┐
+         │                │
+         ↓ YES            ↓ NO
+         │                │
+         │                └→ [STOP: Max calls reached]
+         │
+         └─→ [Loop back to Step 2 with updated messages array]
+             AI will see:
+             - Original system message
+             - Original user instruction
+             - Previous function calls and results
+             
+             AI decides:
+             - Call next function? → More tool_calls
+             - Done? → Final message
+```
+
+### Итерационная обработка с контекстом
+
+OpenAI пайплайн использует итерационный подход с сохранением контекста:
+
+**Iteration 1:**
+```javascript
+Input messages: [
+  {role: "system", content: "You are a helpful assistant..."},
+  {role: "user", content: "Add a pet, then get it"}
+]
+
+AI Response: 
+{
+  tool_calls: [{function: {name: "addPet", arguments: "..."}}]
+}
+
+Updated messages: [
+  {role: "system", content: "..."},
+  {role: "user", content: "Add a pet, then get it"},
+  {role: "assistant", tool_calls: [{name: "addPet", ...}]},
+  {role: "tool", content: "success", tool_call_id: "..."}
+]
+```
+
+**Iteration 2:**
+```javascript
+Input messages: [... all previous messages ...]
+
+AI Response:
+{
+  tool_calls: [{function: {name: "getPetById", arguments: "..."}}]
+}
+
+Updated messages: [
+  ... previous messages ...,
+  {role: "assistant", tool_calls: [{name: "getPetById", ...}]},
+  {role: "tool", content: "success", tool_call_id: "..."}
+]
+```
+
+**Iteration 3:**
+```javascript
+Input messages: [... all previous messages ...]
+
+AI Response:
+{
+  message: {
+    content: "I've added a pet and retrieved it successfully."
+  }
+}
+
+→ No tool_calls → Loop ends
+```
+
+### Особенности OpenAI пайплайна:
+
+1. **Нативный Function Calling:**
+   - Использует встроенный API OpenAI для вызова функций
+   - Не требует парсинга XML или других форматов
+   - Модель сама форматирует ответ правильно
+
+2. **Итерационный процесс:**
+   - Каждый вызов функции происходит в отдельной итерации
+   - Контекст сохраняется между итерациями
+   - AI видит результаты предыдущих вызовов (симулированные как "success")
+
+3. **Защита от бесконечных циклов:**
+   - MAX_CALLS = 10 (максимум итераций)
+   - Предотвращает зацикливание AI
+
+4. **Симуляция выполнения:**
+   - Функции не выполняются реально
+   - Возвращается заглушка "success"
+   - AI использует это для планирования следующих шагов
+
+5. **Детерминизм:**
+   - Temperature = 0
+   - Обеспечивает предсказуемые и консистентные результаты
+
+### Поток данных:
+
+```
+User Instruction
+     ↓
+[System Prompt + User Message]
+     ↓
+OpenAI API → tool_calls: ["addPet"]
+     ↓
+Update messages + "success" response
+     ↓
+OpenAI API → tool_calls: ["getPetById"]
+     ↓
+Update messages + "success" response
+     ↓
+OpenAI API → message: "Done"
+     ↓
+Return result: [
+  {name: "addPet", arguments: "..."},
+  {name: "getPetById", arguments: "..."}
+]
+```
+
+### Embedding-based Function Filtering:
+
+```
+All Functions (100+)
+     ↓
+OpenAIEmbeddings.embed(function.description)
+     ↓
+MemoryVectorStore
+     ↓
+similaritySearch(user_instruction, k=10)
+     ↓
+Top 10 Relevant Functions
+     ↓
+Send to OpenAI API
+```
+
+**Пример:**
+```javascript
+User Instruction: "Add a pet and find it"
+
+Embeddings similarity scores:
+- addPet: 0.92 ✓ (selected)
+- getPetById: 0.88 ✓ (selected)  
+- findPetsByStatus: 0.85 ✓ (selected)
+- updateUser: 0.23 ✗ (not relevant)
+- deleteOrder: 0.15 ✗ (not relevant)
+```
+
