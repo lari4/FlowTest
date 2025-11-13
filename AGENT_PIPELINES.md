@@ -873,3 +873,325 @@ Send to Gemini API
 3. **Нет аргументов:** Теряется информация о параметрах функций
 4. **Зависимость от формата:** AI должен строго следовать XML-формату
 
+
+---
+
+## Bedrock Claude-специфичный пайплайн
+
+Этот пайплайн использует Amazon Bedrock Claude 3 Sonnet с кастомным XML-форматом для function calling (идентичен Gemini).
+
+### Схема Bedrock Claude пайплайна
+
+```
+┌─────────────────────────────────────────────────────────────────────┐
+│ Input: filtered_functions[], user_instruction, credentials          │
+│ File: packages/flowtest-electron/src/ai/models/bedrock_claude.js    │
+└────────────────┬────────────────────────────────────────────────────┘
+                 │
+                 ↓
+┌─────────────────────────────────────────────────────────────────────┐
+│ Step 1: Initialize Bedrock Claude Model (в конструкторе)            │
+│                                                                      │
+│ Model: anthropic.claude-3-sonnet-20240229-v1:0                      │
+│ Region: us-west-2                                                   │
+│ Framework: LangChain BedrockChat                                    │
+│                                                                      │
+│ this.model = new BedrockChat({                                      │
+│   model: 'anthropic.claude-3-sonnet-20240229-v1:0',                 │
+│   region: 'us-west-2',                                              │
+│   credentials: {                                                    │
+│     accessKeyId: '...',                                             │
+│     secretAccessKey: '...'                                          │
+│   },                                                                │
+│   modelKwargs: {                                                    │
+│     anthropic_version: 'bedrock-2023-05-31'                         │
+│   }                                                                 │
+│ })                                                                  │
+│                                                                      │
+│ Embedding Model: amazon.titan-embed-text-v2:0                       │
+└────────────────┬────────────────────────────────────────────────────┘
+                 │
+                 ↓
+┌─────────────────────────────────────────────────────────────────────┐
+│ Step 2: Build System Prompt (ИДЕНТИЧЕН Gemini)                      │
+│                                                                      │
+│ fnStr = functions.map(f => JSON.stringify(f)).join('\n')            │
+│                                                                      │
+│ systemPrompt = `                                                    │
+│   You are a helpful assistant with access to the following          │
+│   functions:                                                        │
+│                                                                      │
+│   {"type":"function","function":{"name":"addPet",...}}              │
+│   {"type":"function","function":{"name":"getPetById",...}}          │
+│   ...                                                               │
+│                                                                      │
+│   To use these functions respond with, only output function names,  │
+│   ignore arguments needed by those functions:                       │
+│                                                                      │
+│   <multiplefunctions>                                               │
+│       <functioncall> {"name": "function_name"} </functioncall>      │
+│       ...                                                           │
+│   </multiplefunctions>                                              │
+│                                                                      │
+│   Edge cases you must handle: ...                                  │
+│ `                                                                   │
+└────────────────┬────────────────────────────────────────────────────┘
+                 │
+                 ↓
+┌─────────────────────────────────────────────────────────────────────┐
+│ Step 3: Prepare LangChain messages                                  │
+│                                                                      │
+│ messages = [                                                        │
+│   new SystemMessage({                                               │
+│     content: systemPrompt                                           │
+│   }),                                                               │
+│   new HumanMessage({                                                │
+│     content: "Add a new pet to the store. Then get the created pet."│
+│   })                                                                │
+│ ]                                                                   │
+└────────────────┬────────────────────────────────────────────────────┘
+                 │
+                 ↓
+┌─────────────────────────────────────────────────────────────────────┐
+│ Step 4: Send to AWS Bedrock via LangChain                           │
+│                                                                      │
+│ API Call через LangChain:                                           │
+│ const completion = await this.model.invoke(messages)                │
+│                                                                      │
+│ LangChain → AWS SDK → Bedrock API → Claude 3 Sonnet                │
+│                                                                      │
+│ Endpoint: https://bedrock-runtime.us-west-2.amazonaws.com           │
+│ Service: bedrock-runtime                                            │
+│ Action: InvokeModel                                                 │
+└────────────────┬────────────────────────────────────────────────────┘
+                 │
+                 ↓
+┌─────────────────────────────────────────────────────────────────────┐
+│ Step 5: Receive Response from Bedrock                               │
+│                                                                      │
+│ LangChain BaseMessage Response:                                     │
+│ {                                                                   │
+│   content: `                                                        │
+│     <multiplefunctions>                                             │
+│       <functioncall>{"name": "addPet"}</functioncall>               │
+│       <functioncall>{"name": "getPetById"}</functioncall>           │
+│       <functioncall>{"name": "findPetsByStatus"}</functioncall>     │
+│     </multiplefunctions>                                            │
+│   `                                                                 │
+│ }                                                                   │
+│                                                                      │
+│ Extract content: completion.content.trim()                          │
+└────────────────┬────────────────────────────────────────────────────┘
+                 │
+                 ↓
+┌─────────────────────────────────────────────────────────────────────┐
+│ Step 6: Parse XML (ИДЕНТИЧЕН Gemini)                                │
+│         extractFunctionCalls method                                  │
+│                                                                      │
+│ 1. Check for <multiplefunctions>                                    │
+│    Pattern: /<multiplefunctions>(.*?)<\/multiplefunctions>/s        │
+│                                                                      │
+│ 2. Extract all <functioncall> tags                                  │
+│    Pattern: /<functioncall>(.*?)<\/functioncall>/gs                 │
+│                                                                      │
+│ 3. Parse each JSON inside tags                                      │
+│    - Remove escape characters                                       │
+│    - JSON.parse()                                                   │
+│                                                                      │
+│ 4. Return array of function objects                                 │
+└────────────────┬────────────────────────────────────────────────────┘
+                 │
+                 ↓
+┌─────────────────────────────────────────────────────────────────────┐
+│ Step 7: Return extracted functions                                  │
+│                                                                      │
+│ Result:                                                             │
+│ [                                                                   │
+│   {name: "addPet"},                                                 │
+│   {name: "getPetById"},                                             │
+│   {name: "findPetsByStatus"}                                        │
+│ ]                                                                   │
+└─────────────────────────────────────────────────────────────────────┘
+```
+
+### Сравнение с Gemini:
+
+| Аспект | Gemini | Bedrock Claude |
+|--------|---------|----------------|
+| **Модель** | gemini-1.5-pro-latest | anthropic.claude-3-sonnet-20240229-v1:0 |
+| **Провайдер** | Google AI | AWS Bedrock |
+| **Фреймворк** | @google/generative-ai | LangChain + AWS SDK |
+| **System Prompt** | ✓ Идентичный | ✓ Идентичный |
+| **XML Format** | ✓ Идентичный | ✓ Идентичный |
+| **Парсинг** | ✓ Идентичный | ✓ Идентичный |
+| **Embeddings** | text-embedding-004 (768D) | amazon.titan-embed-text-v2:0 |
+| **Region** | N/A | us-west-2 |
+| **Аутентификация** | API Key | AWS Credentials (accessKeyId + secretAccessKey) |
+
+### Ключевые особенности Bedrock Claude:
+
+1. **AWS Infrastructure:**
+   - Модель размещена на AWS Bedrock
+   - Требует AWS credentials (IAM)
+   - Использует AWS SDK для взаимодействия
+
+2. **LangChain Integration:**
+   ```javascript
+   // Вместо прямого API call:
+   const messages = [
+     new SystemMessage({content: systemPrompt}),
+     new HumanMessage({content: instruction})
+   ]
+   const completion = await this.model.invoke(messages)
+   ```
+   
+   LangChain абстрагирует детали AWS Bedrock API.
+
+3. **Регион-специфичность:**
+   - Модель доступна только в определенных AWS регионах
+   - По умолчанию: us-west-2
+   - Можно настроить через параметр `region`
+
+4. **Embedding Model - AWS Titan:**
+   ```javascript
+   BedrockEmbeddings({
+     region: 'us-west-2',
+     credentials: creds,
+     model: 'amazon.titan-embed-text-v2:0'
+   })
+   ```
+   
+   Использует AWS Titan вместо Google Embeddings.
+
+5. **Anthropic Version:**
+   ```javascript
+   modelKwargs: {
+     anthropic_version: 'bedrock-2023-05-31'
+   }
+   ```
+   
+   Специфичная версия Anthropic API для Bedrock.
+
+### Поток данных через AWS:
+
+```
+User Instruction
+     ↓
+[Build System Prompt + Messages]
+     ↓
+LangChain BedrockChat
+     ↓
+AWS SDK
+     ↓
+AWS Bedrock API (us-west-2)
+     ↓
+Claude 3 Sonnet Model
+     ↓
+XML Response: <multiplefunctions>...</multiplefunctions>
+     ↓
+Parse XML
+     ↓
+Extract Functions
+     ↓
+Return [
+  {name: "addPet"},
+  {name: "getPetById"}
+]
+```
+
+### AWS Credentials Flow:
+
+```javascript
+// User provides credentials in UI
+{
+  model: {
+    name: "BEDROCK_CLAUDE",
+    apiKey: {
+      accessKeyId: "AKIA...",
+      secretAccessKey: "..."
+    }
+  }
+}
+
+     ↓
+
+// BedrockClaudeGenerate constructor
+new BedrockChat({
+  credentials: {
+    accessKeyId: "AKIA...",
+    secretAccessKey: "..."
+  }
+})
+
+     ↓
+
+// AWS SDK uses credentials for signing requests
+// Signs requests to Bedrock API with AWS Signature V4
+
+     ↓
+
+// IAM permissions required:
+// - bedrock:InvokeModel (for Claude)
+// - bedrock:InvokeModelWithResponseStream (if streaming)
+```
+
+### Преимущества Bedrock Claude:
+
+1. **Enterprise-ready:**
+   - AWS infrastructure
+   - SLA guarantees
+   - Compliance certifications
+
+2. **Data Privacy:**
+   - Data не используется для обучения моделей
+   - AWS data residency controls
+
+3. **Integration:**
+   - Легко интегрируется с другими AWS сервисами
+   - VPC endpoints для приватного доступа
+
+4. **Claude Model:**
+   - Высокое качество понимания контекста
+   - Хорошо следует инструкциям
+   - Безопасные ответы
+
+### Недостатки:
+
+1. **Complexity:**
+   - Требует AWS account
+   - Настройка IAM credentials
+   - Понимание AWS pricing
+
+2. **Regional Limitations:**
+   - Не все модели доступны во всех регионах
+   - Может быть latency из-за географического расположения
+
+3. **Cost:**
+   - AWS pricing может быть выше чем у конкурентов
+   - Нужно мониторить использование
+
+### Идентичность с Gemini:
+
+Код парсинга (`extractFunctionCalls`) **полностью идентичен** Gemini:
+
+```javascript
+// packages/flowtest-electron/src/ai/models/gemini.js:96-134
+// packages/flowtest-electron/src/ai/models/bedrock_claude.js:91-129
+
+// ← ОДИНАКОВЫЙ КОД ←
+
+extractFunctionCalls(completion) {
+  let content = typeof completion === 'string' ? completion : completion.content;
+  const mfnPattern = /<multiplefunctions>(.*?)<\/multiplefunctions>/s;
+  const mfnMatch = content.match(mfnPattern);
+  // ... остальной код идентичен
+}
+```
+
+Это означает, что оба пайплайна:
+- Ожидают одинаковый XML-формат ответа
+- Используют одинаковую логику парсинга
+- Возвращают одинаковую структуру данных
+
+**Единственное отличие** - это провайдер AI модели (Google vs AWS).
+
