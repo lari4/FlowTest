@@ -87,6 +87,151 @@ const fnStr = functions.map((f) => JSON.stringify(f)).join('\n');
 
 ---
 
+## Промты для генерации схем функций
+
+Эти промты генерируются динамически из OpenAPI спецификации и передаются AI моделям в качестве доступных функций.
+
+### Динамическое описание функций из OpenAPI
+
+**Расположение:** `packages/flowtest-electron/src/ai/flowtestai.js:27-83`
+
+**Назначение:**
+Метод `get_available_functions()` преобразует OpenAPI спецификацию коллекции в формат описаний функций, понятный для AI моделей. Каждый endpoint API становится отдельной функцией с именем, описанием и параметрами.
+
+**Процесс генерации:**
+1. Проход по всем путям (paths) в OpenAPI спецификации
+2. Проход по всем HTTP методам для каждого пути
+3. Извлечение информации о функции:
+   - **Имя функции:** `operationId` из OpenAPI спецификации
+   - **Описание:** `description` или `summary` из спецификации
+   - **Параметры:**
+     - Request Body (если есть `application/json` схема)
+     - URL/Query параметры (из поля `parameters`)
+4. Проверка на циклические зависимости в схеме
+5. Формирование объекта функции в формате OpenAI function calling
+
+**Формат генерируемого промта (для каждой функции):**
+```javascript
+{
+  type: 'function',
+  function: {
+    name: function_name,        // из spec['operationId']
+    description: desc,           // из spec['description'] или spec['summary']
+    parameters: {
+      type: 'object',
+      properties: {
+        requestBody: { ...req_body },  // schema из requestBody (если есть)
+        parameters: {                   // URL/Query параметры (если есть)
+          type: 'object',
+          properties: {
+            param_name: param_schema,
+            // ... для каждого параметра
+          }
+        }
+      }
+    }
+  }
+}
+```
+
+**Пример сгенерированного описания функции:**
+```javascript
+// Для endpoint: POST /pet (добавление нового питомца)
+{
+  type: 'function',
+  function: {
+    name: 'addPet',
+    description: 'Add a new pet to the store',
+    parameters: {
+      type: 'object',
+      properties: {
+        requestBody: {
+          type: 'object',
+          properties: {
+            id: { type: 'integer', format: 'int64' },
+            name: { type: 'string' },
+            status: { type: 'string', enum: ['available', 'pending', 'sold'] }
+          },
+          required: ['name']
+        }
+      }
+    }
+  }
+}
+```
+
+**Особенности:**
+- Автоматическое обнаружение циклических зависимостей в схемах
+- Если обнаружена циклическая зависимость, функция создается с пустыми параметрами
+- Поддержка вложенных схем из OpenAPI (через $ref)
+- Извлечение только JSON request bodies (не поддерживаются multipart/form-data и другие форматы)
+
+**Код генерации:**
+```javascript
+async get_available_functions(collection) {
+    let functions = [];
+    Object.entries(collection['paths']).map(([path, methods], index) => {
+      Object.entries(methods).map(([method, spec], index1) => {
+        const function_name = spec['operationId'];
+        const desc = spec['description'] || spec['summary'] || '';
+
+        let schema = { type: 'object', properties: {} };
+
+        // Извлечение Request Body
+        let req_body = undefined;
+        if (spec['requestBody']) {
+          if (spec['requestBody']['content']) {
+            if (spec['requestBody']['content']['application/json']) {
+              if (spec['requestBody']['content']['application/json']['schema']) {
+                req_body = spec['requestBody']['content']['application/json']['schema'];
+              }
+            }
+          }
+        }
+
+        if (req_body != undefined) {
+          schema['properties']['requestBody'] = req_body;
+        }
+
+        // Извлечение параметров
+        const params = spec['parameters'] ? spec['parameters'] : [];
+        const param_properties = {};
+        if (params.length > 0) {
+          for (const param of params) {
+            if (param['schema']) {
+              param_properties[param['name']] = param['schema'];
+            }
+          }
+          schema['properties']['parameters'] = {
+            type: 'object',
+            properties: param_properties,
+          };
+        }
+
+        // Формирование функции
+        const f = {
+          type: 'function',
+          function: { name: function_name, description: desc, parameters: schema },
+        };
+
+        // Проверка на циклические зависимости
+        if (this.isCyclic(f)) {
+          functions.push({
+            type: 'function',
+            function: { name: function_name, description: desc, parameters: {} },
+          });
+        } else {
+          functions.push(f);
+        }
+      });
+    });
+
+    return functions;
+  }
+```
+
+---
+
 ### Bedrock Claude System Prompt
 
 **Расположение:** `packages/flowtest-electron/src/ai/models/bedrock_claude.js:56-74`
