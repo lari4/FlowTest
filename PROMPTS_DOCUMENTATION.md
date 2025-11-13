@@ -274,3 +274,43 @@ const systemPrompt = `
 const fnStr = functions.map((f) => JSON.stringify(f)).join('\n');
 ```
 
+
+---
+
+## Промты пользовательского интерфейса
+
+Промты, которые отображаются пользователю в интерфейсе для направления и помощи при вводе инструкций.
+
+### Placeholder для описания flow
+
+**Расположение:** `src/components/molecules/modals/GenerateFlowTestModal.js:498`
+
+**Назначение:**
+Инструкция-подсказка для пользователя при вводе описания тестового flow в модальном окне генерации AI. Направляет пользователя на детальное пошаговое описание желаемого flow.
+
+**Особенности:**
+- Отображается как placeholder в текстовом поле (Textarea)
+- 12 строк для ввода
+- Валидация: поле не может быть пустым
+- Сообщение об ошибке: "Please describe your flow"
+
+**Промт:**
+```javascript
+placeHolder={'Describe your flow step by step. Be as descriptive as possible.'}
+```
+
+**Контекст использования:**
+Этот промт помогает пользователям понять, что AI ожидает получить детальное пошаговое описание тестового сценария, а не краткую инструкцию. Например:
+
+Хорошее описание:
+```
+Add a new pet to the store with name "Fluffy" and status "available".
+Then get the created pet by its ID.
+Finally, search for all pets with status "available" and verify that Fluffy is in the list.
+```
+
+Плохое описание:
+```
+Test pet operations
+```
+
