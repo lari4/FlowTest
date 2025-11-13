@@ -85,3 +85,47 @@ const systemPrompt = `
 const fnStr = functions.map((f) => JSON.stringify(f)).join('\n');
 ```
 
+---
+
+### Bedrock Claude System Prompt
+
+**Расположение:** `packages/flowtest-electron/src/ai/models/bedrock_claude.js:56-74`
+
+**Назначение:**
+Системный промт для Amazon Bedrock Claude 3 Sonnet. **Полностью идентичен промту Gemini** - использует тот же XML-формат для вызова функций и те же инструкции по обработке edge cases.
+
+**Особенности:**
+- Модель: `anthropic.claude-3-sonnet-20240229-v1:0`
+- Регион: `us-west-2`
+- Использует AWS Titan Embeddings: `amazon.titan-embed-text-v2:0`
+- Идентичная логика обработки функций как у Gemini
+- Кастомный XML-формат для ответов
+
+**Промт:**
+```javascript
+const systemPrompt = `
+        You are a helpful assistant with access to the following functions:
+
+        ${fnStr}
+
+        To use these functions respond with, only output function names, ignore arguments needed by those functions:
+
+        <multiplefunctions>
+            <functioncall> ${fn} </functioncall>
+            <functioncall> ${fn} </functioncall>
+            ...
+        </multiplefunctions>
+
+        Edge cases you must handle:
+        - If there are multiple functions that can fullfill user request, list them all.
+        - If there are no functions that match the user request, you will respond politely that you cannot help.
+        - If the user has not provided all information to execute the function call, choose the best possible set of values. Only, respond with the information requested and nothing else.
+        - If asked something that cannot be determined with the user's request details, respond that it is not possible to fulfill the request and explain why.
+    `;
+```
+
+**Где `${fnStr}` - это:**
+```javascript
+const fnStr = functions.map((f) => JSON.stringify(f)).join('\n');
+```
+
