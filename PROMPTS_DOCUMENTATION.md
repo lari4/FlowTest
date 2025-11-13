@@ -38,3 +38,50 @@ const SYSTEM_MESSAGE = `You are a helpful assistant. \
         If a user request is ambiguous, choose the best response possible.`;
 ```
 
+---
+
+### Gemini System Prompt
+
+**Расположение:** `packages/flowtest-electron/src/ai/models/gemini.js:51-69`
+
+**Назначение:**
+Детальный системный промт для Google Gemini 1.5 Pro. Инструктирует модель использовать кастомный XML-формат для вызова функций. Включает в себя список доступных функций и подробные инструкции по обработке различных edge cases.
+
+**Особенности:**
+- Использует кастомный XML-формат вместо нативного function calling
+- Функции передаются в промте как JSON-объекты
+- Детальные инструкции для обработки edge cases:
+  - Множественные подходящие функции
+  - Отсутствие подходящих функций
+  - Неполная информация от пользователя
+  - Невозможность выполнения запроса
+- Модель должна возвращать только имена функций, игнорируя аргументы
+
+**Промт:**
+```javascript
+const systemPrompt = `
+        You are a helpful assistant with access to the following functions:
+
+        ${fnStr}
+
+        To use these functions respond with, only output function names, ignore arguments needed by those functions:
+
+        <multiplefunctions>
+            <functioncall> ${fn} </functioncall>
+            <functioncall> ${fn} </functioncall>
+            ...
+        </multiplefunctions>
+
+        Edge cases you must handle:
+        - If there are multiple functions that can fullfill user request, list them all.
+        - If there are no functions that match the user request, you will respond politely that you cannot help.
+        - If the user has not provided all information to execute the function call, choose the best possible set of values. Only, respond with the information requested and nothing else.
+        - If asked something that cannot be determined with the user's request details, respond that it is not possible to fulfill the request and explain why.
+    `;
+```
+
+**Где `${fnStr}` - это:**
+```javascript
+const fnStr = functions.map((f) => JSON.stringify(f)).join('\n');
+```
+
